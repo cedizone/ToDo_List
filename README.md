@@ -1,44 +1,62 @@
-# Rust Checklist Application
-This is a simple command-line checklist application written in Rust that allows users to add, remove, and modify items on their to-do list, and receive notifications for items that are due in the next hour.
+# Rust To-Do List
 
-## Getting Started
-1. Make sure you have Rust installed on your system. If you don't have it installed, you can download it from the official Rust website: https://www.rust-lang.org/tools/install.
+**A to-do list that runs in the terminal**
 
-2. Clone the repository to your local machine.
+## What it is
 
-3. Navigate to the repository directory and run the following command to build the application:
+A command-line app, written in Rust, for keeping a list of tasks with due dates.
 
+## The problem it solves
 
-Copy code
-'''
-cargo build --release
-'''
+People who work in a terminal all day lose time by switching to another app for a reminder. This keeps the list, and the warnings, where they already are.
 
-4. Run the application with the following command:
+## How it works
 
+1. The app waits for commands: `add`, `remove`, `list`, `settime` and `exit`.
+2. Tasks are kept in memory, with the name as the key.
+3. A second thread is designed to wake every five minutes and point out tasks due within the hour.
+4. Both threads share one list. A lock makes sure that only one of them changes it at a time.
+5. Late tasks are marked OVERDUE, and close ones DUE SOON.
 
-Copy code
-'''
-cargo run --release
-'''
+## What you need
 
-## Usage
-Once you have the application running, you can use the following commands to manage your to-do list:
+- **Language:** Rust, installed from rust-lang.org. It includes Cargo, the build tool.
+- **Library:** chrono, for dates and times. Cargo downloads it for you.
+- **Computer:** Windows, Mac or Linux, with a terminal
 
-- add <name> <year>-<month>-<day> <hour>:<minute>: Add a new item to the to-do list with the specified name and due date.
+## Build it yourself
 
-- remove <name>: Remove the item with the specified name from the to-do list.
+1. Clone the repository.
+2. Read `src/main.rs` from top to bottom. The whole program is one file.
+3. Fix the open issues listed below.
+4. Run `cargo run --release`.
+5. Add a task with `add report 2027-01-15 14:30`, then type `list`.
 
-- modify <name> <year>-<month>-<day> <hour>:<minute>: Modify the due date of the item with the specified name.
+## Current status
 
-- list: Display all items on the to-do list.
+This is a learning project, and the version on GitHub does not compile yet. The reminder thread and the settime command are unfinished, and the date conversion needs a correction.
 
-- exit: Exit the application.
+## What I learned
 
-The application will automatically display items that are due in the next hour every 5 minutes.
+Rust refuses to build code in which two threads could change the same data at once. That is frustrating at first, and then very reassuring.
 
-## License
-This project is licensed under the MIT License - see the LICENSE file for details.
+## Commands
 
+| Command | What it does |
+|---|---|
+| `add <name> <YYYY-MM-DD> <HH:MM>` | Adds a task. The name is one word. |
+| `remove <name>` | Removes a task |
+| `list` | Shows every task and the minutes left |
+| `settime <name> <HH:MM>` | Changes the time of a task (unfinished) |
+| `exit` | Closes the app |
 
+## What to fix first
 
+1. `main` calls `check_due_items`, but only a method with that name exists. Call the method on the list.
+2. `set_item_time` has not been written yet.
+3. Import `chrono::TimeZone`, which the date conversion needs.
+4. Due times are stored as `Instant`, which cannot be made from a calendar date. Store a `DateTime<Local>` instead.
+
+---
+
+More of my work: [ebenezermensah.com](https://ebenezermensah.com/projects/)
