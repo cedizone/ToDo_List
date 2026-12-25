@@ -1,43 +1,41 @@
 use std::collections::HashMap;
-use std::io::{self};
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
-extern crate chrono;
+use std::time::Duration;
 
-use chrono::{Local, NaiveDate, NaiveTime};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+
+const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 struct TodoItem {
-    name: String,
-    due_time: Instant,
+    due_time: DateTime<Local>,
 }
 
 impl TodoItem {
-    fn new(name: &str, due_time: Instant) -> TodoItem {
-        TodoItem {
-            name: String::from(name),
-            due_time: due_time,
+    fn is_overdue(&self, now: DateTime<Local>) -> bool {
+        self.due_time <= now
+    }
+
+    fn is_due_soon(&self, now: DateTime<Local>) -> bool {
+        !self.is_overdue(now) && self.due_time - now <= chrono::Duration::hours(1)
+    }
+
+    fn describe(&self, name: &str, now: DateTime<Local>) -> String {
+        let minutes = (self.due_time - now).num_minutes();
+        if self.is_overdue(now) {
+            format!("{} OVERDUE (by {} minutes)", name, -minutes)
+        } else if self.is_due_soon(now) {
+            format!("{} DUE SOON (in {} minutes)", name, minutes)
+        } else {
+            format!("{} (due in {} minutes)", name, minutes)
         }
-    }
-
-    fn time_until_due(&self) -> Duration {
-        self.due_time.saturating_duration_since(Instant::now())
-    }
-
-    fn is_due_soon(&self) -> bool {
-        let one_hour = Duration::from_secs(60 * 60);
-        let zero_duration = Duration::from_secs(0);
-
-        let time_until_due = self.time_until_due();
-
-        time_until_due <= one_hour && time_until_due > zero_duration
-    }
-
-    fn is_overdue(&self) -> bool {
-        self.time_until_due() <= Duration::from_secs(0)
     }
 }
 
+/// Cloning a TodoList gives another handle to the same list, so the command
+/// loop and the reminder thread can share it. The lock lets one in at a time.
+#[derive(Clone)]
 struct TodoList {
     list: Arc<Mutex<HashMap<String, TodoItem>>>,
 }
@@ -49,183 +47,188 @@ impl TodoList {
         }
     }
 
-    fn add_item(&self, name: &str, due_time: Instant) {
+    fn add_item(&self, name: &str, due_time: DateTime<Local>) {
         let mut list = self.list.lock().unwrap();
-
-        let item = TodoItem::new(name, due_time);
-
-        list.insert(name.to_string(), item);
+        list.insert(name.to_string(), TodoItem { due_time });
     }
 
-    fn remove_item(&self, name: &str) {
-        let mut list = self.list.lock().unwrap();
-
-        list.remove(name);
+    fn remove_item(&self, name: &str) -> bool {
+        self.list.lock().unwrap().remove(name).is_some()
     }
 
-    fn get_items(&self) -> Vec<String> {
+    /// Changes the time of a task and keeps its date.
+    fn set_item_time(&self, name: &str, time: NaiveTime) -> Result<(), String> {
+        let mut list = self.list.lock().unwrap();
+        let item = list
+            .get_mut(name)
+            .ok_or_else(|| format!("No item named {}.", name))?;
+        item.due_time = to_local(item.due_time.date_naive().and_time(time))?;
+        Ok(())
+    }
+
+    /// Every task, with the earliest due time first.
+    fn get_items(&self, now: DateTime<Local>) -> Vec<String> {
         let list = self.list.lock().unwrap();
+        let mut items: Vec<_> = list.iter().collect();
+        items.sort_by(|a, b| (a.1.due_time, a.0).cmp(&(b.1.due_time, b.0)));
+        items.iter().map(|(name, item)| item.describe(name, now)).collect()
+    }
 
-        let mut items = Vec::new();
-
-        for (name, item) in list.iter() {
-            let status = if item.is_overdue() {
-                "OVERDUE"
-            } else if item.is_due_soon() {
-                "DUE SOON"
-            } else {
-                ""
-            };
-
-            let time_until_due = item.time_until_due();
-
-            let minutes_until_due = time_until_due.as_secs() / 60;
-
-            let message = format!(
-                "{}{} (due in {} minutes)",
-                name, if status.is_empty() { "" } else { " " }, minutes_until_due
-            );
-
-            items.push(message);
-        }
-
-        items
+    fn get_due_soon(&self, now: DateTime<Local>) -> Vec<String> {
+        let list = self.list.lock().unwrap();
+        let mut items: Vec<_> = list.iter().filter(|(_, item)| item.is_due_soon(now)).collect();
+        items.sort_by(|a, b| (a.1.due_time, a.0).cmp(&(b.1.due_time, b.0)));
+        items.iter().map(|(name, item)| item.describe(name, now)).collect()
     }
 
     fn check_due_items(&self) {
         loop {
-            let items = self.get_items();
-
-            let due_items: Vec<&str> = items
-                .iter()
-                .filter(|item| item.contains("DUE SOON"))
-                .map(|item| item.as_str())
-                .collect();
-
-            for item in due_items {
-                println!("Due soon: {}", item);
+            thread::sleep(CHECK_EVERY);
+            for item in self.get_due_soon(Local::now()) {
+                println!("\nReminder: {}", item);
             }
-
-            thread::sleep(Duration::from_secs(5 * 60));
         }
     }
+}
+
+/// Reads a calendar time as local time. A time that the clocks skip in spring
+/// does not exist, so it is refused. A repeated time in autumn means the first.
+fn to_local(time: NaiveDateTime) -> Result<DateTime<Local>, String> {
+    Local
+        .from_local_datetime(&time)
+        .earliest()
+        .ok_or_else(|| "That time does not exist, because the clocks change then.".to_string())
+}
+
+fn parse_time(text: &str) -> Result<NaiveTime, String> {
+    NaiveTime::parse_from_str(text, "%H:%M")
+        .map_err(|_| "Invalid time format. Please use HH:MM.".to_string())
+}
+
+fn parse_date(text: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .map_err(|_| "Invalid date format. Please use YYYY-MM-DD.".to_string())
+}
+
+/// Runs one command and returns the text to show.
+fn run_command(todo_list: &TodoList, tokens: &[&str]) -> Result<String, String> {
+    match tokens {
+        ["add", name, date] => add(todo_list, name, date, "00:00"),
+        ["add", name, date, time] => add(todo_list, name, date, time),
+        ["add", ..] => Err("Usage: add <name> <YYYY-MM-DD> <HH:MM>. The name is one word.".into()),
+        ["remove", name] => {
+            if todo_list.remove_item(name) {
+                Ok("Item removed.".into())
+            } else {
+                Err(format!("No item named {}.", name))
+            }
+        }
+        ["remove", ..] => Err("Usage: remove <name>".into()),
+        ["list"] => {
+            let items = todo_list.get_items(Local::now());
+            if items.is_empty() {
+                Ok("No items.".into())
+            } else {
+                Ok(items.join("\n"))
+            }
+        }
+        ["settime", name, time] => {
+            todo_list.set_item_time(name, parse_time(time)?)?;
+            Ok("Due time updated.".into())
+        }
+        ["settime", ..] => Err("Usage: settime <name> <HH:MM>".into()),
+        _ => Err("Invalid command. Use add, remove, list, settime or exit.".into()),
+    }
+}
+
+fn add(todo_list: &TodoList, name: &str, date: &str, time: &str) -> Result<String, String> {
+    let due_time = to_local(parse_date(date)?.and_time(parse_time(time)?))?;
+    todo_list.add_item(name, due_time);
+    Ok("Item added.".into())
 }
 
 fn main() {
-    let todo_list = Arc::new(Mutex::new(TodoList::new()));
-    let todo_list_clone = todo_list.clone();
+    let todo_list = TodoList::new();
 
-    let due_items_thread = thread::spawn(move || {
-        check_due_items(todo_list_clone);
-    });
-    
+    // The reminder thread stops by itself when main ends.
+    let reminder_list = todo_list.clone();
+    thread::spawn(move || reminder_list.check_due_items());
+
+    println!("Commands: add, remove, list, settime, exit");
     loop {
+        print!("> ");
+        io::stdout().flush().unwrap();
+
         let mut input = String::new();
-        io::stdin().read_line(&mut input).unwrap();
-    
-        let tokens: Vec<&str> = input.trim().split_whitespace().collect();
-    
-        if tokens.get(0).unwrap_or(&"") == &"add" {
-            if tokens.len() < 3 {
-                println!("Invalid command. Usage: add <name> <date> <time>");
-                continue;
-            }
-    
-            let name = tokens[1];
-            let date_string = tokens[2];
-            let time_string = tokens.get(3).unwrap_or(&"00:00");
-    
-            let date = match NaiveDate::parse_from_str(&date_string, "%Y-%m-%d") {
-                Ok(date) => date,
-                Err(_) => {
-                    println!("Invalid date format. Please use YYYY-MM-DD.");
-                    continue;
-                }
-            };
-    
-            let time = match NaiveTime::parse_from_str(&time_string, "%H:%M") {
-                Ok(time) => time,
-                Err(_) => {
-                    println!("Invalid time format. Please use HH:MM.");
-                    continue;
-                }
-            };
-    
-            let datetime = Local
-                .from_local_datetime(&date.and_time(time))
-                .unwrap()
-                .with_timezone(&chrono::Utc);
-    
-            let due_time = datetime.into();
-    
-            todo_list.lock().unwrap().add_item(name, due_time);
-    
-            println!("Item added.");
-        }
-    
-        if tokens.get(0).unwrap_or(&"") == &"remove" {
-            if tokens.len() < 2 {
-                println!("Invalid command. Usage: remove <name>");
-                continue;
-            }
-    
-            let name = tokens[1];
-    
-            todo_list.lock().unwrap().remove_item(name);
-    
-            println!("Item removed.");
-        }
-    
-        if tokens.get(0).unwrap_or(&"") == &"list" {
-            let items = todo_list.lock().unwrap().get_items();
-    
-            if items.is_empty() {
-                println!("No items.");
-            } else {
-                for item in items {
-                    println!("{}", item);
-                }
-            }
-        }
-    
-        if tokens.get(0).unwrap_or(&"") == &"settime" {
-            if tokens.len() < 3 {
-                println!("Invalid command. Usage: settime <name> <time>");
-                continue;
-            }
-    
-            let name = tokens[1];
-            let time_string = tokens[2];
-    
-            let time = match NaiveTime::parse_from_str(&time_string, "%H:%M") {
-                Ok(time) => time,
-                Err(_) => {
-                    println!("Invalid time format. Please use HH:MM.");
-                    continue;
-                }
-            };
-            
-            #[warn(deprecated)]
-            let due_time = Local::now().date().and_time(time).with_timezone(&chrono::Utc).into();
-    
-            match todo_list.lock().unwrap().set_item_time(name, due_time) {
-                Ok(_) => println!("Due time updated."),
-                Err(e) => println!("{}", e),
-            }
-        }
-    
-        if tokens.get(0).unwrap_or(&"") == &"exit" {
+        if io::stdin().read_line(&mut input).unwrap() == 0 {
             break;
         }
-    
-        if tokens.get(0).unwrap_or(&"") == &"add" || tokens.get(0).unwrap_or(&"") == &"remove" || tokens.get(0).unwrap_or(&"") == &"list" || tokens.get(0).unwrap_or(&"") == &"settime" {
-            continue;
+
+        let tokens: Vec<&str> = input.split_whitespace().collect();
+        match tokens.as_slice() {
+            [] => continue,
+            ["exit"] => break,
+            _ => match run_command(&todo_list, &tokens) {
+                Ok(message) | Err(message) => println!("{}", message),
+            },
         }
-        println!("Invalid command.");
     }
 
     println!("Exiting program...");
-
-    due_items_thread.join().unwrap();
 }
-    
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Local> {
+        to_local(NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn marks_tasks_by_time_left() {
+        let list = TodoList::new();
+        list.add_item("late", at("2027-01-15 11:30"));
+        list.add_item("soon", at("2027-01-15 12:45"));
+        list.add_item("later", at("2027-01-15 15:00"));
+        let now = at("2027-01-15 12:00");
+        assert_eq!(
+            list.get_items(now),
+            [
+                "late OVERDUE (by 30 minutes)",
+                "soon DUE SOON (in 45 minutes)",
+                "later (due in 180 minutes)"
+            ]
+        );
+        assert_eq!(list.get_due_soon(now), ["soon DUE SOON (in 45 minutes)"]);
+    }
+
+    #[test]
+    fn settime_keeps_the_date() {
+        let list = TodoList::new();
+        run_command(&list, &["add", "report", "2027-01-15", "14:30"]).unwrap();
+        run_command(&list, &["settime", "report", "09:00"]).unwrap();
+        assert_eq!(list.list.lock().unwrap()["report"].due_time, at("2027-01-15 09:00"));
+    }
+
+    #[test]
+    fn refuses_bad_input() {
+        let list = TodoList::new();
+        assert!(run_command(&list, &["add", "report", "15/01/2027", "14:30"]).is_err());
+        assert!(run_command(&list, &["add", "report", "2027-01-15", "25:00"]).is_err());
+        assert!(run_command(&list, &["add", "report"]).is_err());
+        assert!(run_command(&list, &["remove", "report"]).is_err());
+        assert!(run_command(&list, &["settime", "report", "09:00"]).is_err());
+        assert_eq!(run_command(&list, &["list"]).unwrap(), "No items.");
+    }
+
+    #[test]
+    fn both_handles_share_one_list() {
+        let list = TodoList::new();
+        let other = list.clone();
+        thread::spawn(move || other.add_item("shared", at("2027-01-15 12:00")))
+            .join()
+            .unwrap();
+        assert!(list.remove_item("shared"));
+    }
+}
