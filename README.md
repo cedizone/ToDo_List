@@ -14,9 +14,9 @@ People who work in a terminal all day lose time by switching to another app for 
 
 1. The app waits for commands: `add`, `remove`, `list`, `settime` and `exit`.
 2. Tasks are kept in memory, with the name as the key.
-3. A second thread is designed to wake every five minutes and point out tasks due within the hour.
+3. A second thread wakes every five minutes and prints a reminder for tasks due within the hour.
 4. Both threads share one list. A lock makes sure that only one of them changes it at a time.
-5. Late tasks are marked OVERDUE, and close ones DUE SOON.
+5. The list shows the earliest task first. Late tasks are marked OVERDUE, and close ones DUE SOON.
 
 ## What you need
 
@@ -28,13 +28,15 @@ People who work in a terminal all day lose time by switching to another app for 
 
 1. Clone the repository.
 2. Read `src/main.rs` from top to bottom. The whole program is one file.
-3. Fix the open issues listed below.
-4. Run `cargo run --release`.
-5. Add a task with `add report 2027-01-15 14:30`, then type `list`.
+3. Run `cargo run --release`.
+4. Add a task with `add report 2027-01-15 14:30`, then type `list`.
+5. Run `cargo test` to check the rules for due times, wrong input and the shared list.
 
-## Current status
+## Good to know
 
-This is a learning project, and the version on GitHub does not compile yet. The reminder thread and the settime command are unfinished, and the date conversion needs a correction.
+Tasks are kept in memory only, so the list is empty each time the app starts. Saving it to a file is a good next step.
+
+`src/main.exe` is an old build. Use `cargo run` to get the current version.
 
 ## What I learned
 
@@ -47,15 +49,8 @@ Rust refuses to build code in which two threads could change the same data at on
 | `add <name> <YYYY-MM-DD> <HH:MM>` | Adds a task. The name is one word. |
 | `remove <name>` | Removes a task |
 | `list` | Shows every task and the minutes left |
-| `settime <name> <HH:MM>` | Changes the time of a task (unfinished) |
+| `settime <name> <HH:MM>` | Changes the time of a task and keeps its date |
 | `exit` | Closes the app |
-
-## What to fix first
-
-1. `main` calls `check_due_items`, but only a method with that name exists. Call the method on the list.
-2. `set_item_time` has not been written yet.
-3. Import `chrono::TimeZone`, which the date conversion needs.
-4. Due times are stored as `Instant`, which cannot be made from a calendar date. Store a `DateTime<Local>` instead.
 
 ---
 
